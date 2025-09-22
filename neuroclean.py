@@ -9,7 +9,8 @@ from numpy.matlib import repmat
 from scipy.optimize import curve_fit
 from scipy.stats import skew
 from math import floor
-
+from datetime import datetime
+import os
 def steps_subset():
     substeps = [
             "Bandpass",
@@ -23,7 +24,7 @@ def steps_subset():
 
 class NeuroClean:
 
-    def __init__(self, lowpass=1., highpass=500., linefreq=60.,verbose=True, random_state=None, ica_max_iters=500, ica_tol=0.0001):
+    def __init__(self, lowpass=1., highpass=500., linefreq=60.,verbose=True, random_state=None, ica_max_iters=500, ica_tol=0.0001, sub_outputs=False, sub_outputs_path=None):
         self.data = None
         self.components = None
         self.steps_performed = None
@@ -35,9 +36,21 @@ class NeuroClean:
         self.ica = None
         self.max_iter = ica_max_iters
         self.tol = ica_tol
+        if sub_outputs and sub_outputs_path is None:
+            raise Exception("sub_outputs_path requires a path to a directory save the outputs.")
+        
+        if sub_outputs:
+            if not os.path.isdir(sub_outputs_path):
+               raise Exception("sub_outputs_path needs to be a directory.")
+            if sub_outputs_path[-1] not in ["/", "\\"]:
+                sub_outputs_path += "/"
+
+        
+        self.s_outs = sub_outputs
+        self.s_path = sub_outputs_path
 
     
-    def preprocess(self, data, frequency, class_info=None, substeps=None):
+    def preprocess(self, data, frequency, class_info=None, substeps=None, file_names=None):
         self.fs = frequency
         if substeps is None:
             substeps = steps_subset()
@@ -46,24 +59,49 @@ class NeuroClean:
                 if s not in steps_subset():
                     raise Exception(str(s) + " is not a step in the subsets. Please use steps_subset() to recover posible steps.")
 
+        if file_names and not self.s_outs:
+            warn("[WARNING] file_names specified with NeuroClean with sub_outputs on False. If you wish to save a file after each step please initialize the NeuroClean object with (sub_outs=True,sub_path=<directory path>)")
+        name_file = None
+        if file_names:
+            name_file = file_names
+        else:
+            name_file = datetime.now().strftime("%d-%m-%Y")
+
         self.steps_performed = substeps
         with tqdm(total=len(substeps), desc="NeuroClean processing") as pbar:
-            if self.data != None:
+            if self.data is not None:
                 warn("[WARNING] Calling preprocess with previously processed data replaces former data.")
             self.data = data
             if "Bandpass" in substeps:
                 self.__bandpass()
+                if self.s_outs:
+                    np.save(self.s_path + name_file + "_bandpass", self.data)
                 pbar.update(1)
             if "ZapFilter" in substeps:
                 self.__zapfilter()
+                if self.s_outs:
+                    np.save(self.s_path + name_file + "_zapfilter", self.data)
                 pbar.update(1)
             if "BadChannelRejection" in substeps:
                 self.__badchannelrej()
+                if self.s_outs:
+                    np.save(self.s_path + name_file + "_badchannelrej", self.data)
                 pbar.update(1)
             if "ClusterMARA" in substeps:
                 self.__ica()
                 self.__clustermara()
+                del self.data
+                self.data = self.components.T
+                if self.s_outs:
+                    np.save(self.s_path + name_file + "_clustermara", self.data)
                 pbar.update(1)
+
+    def save_data(self, path, dump=False):
+        np.save(path, self.data)
+        if dump:
+            del self.data
+            self.data = None
+
 
     def __bandpass(self):
         b,a = iirfilter(3, [self.lp/self.fs,self.hp/self.fs], btype='bandpass', ftype='butter')
@@ -112,6 +150,8 @@ class NeuroClean:
 
     def __badchannelrej(self):
         remaining_channels, bad_channels = self.__std_bad_channels()
+        if self.verbose:
+            print(f"[BadChannelRejection] Rejected {len(bad_channels)} channels")
         self.data = self.data[remaining_channels]
     
     def __ica(self):
@@ -241,5 +281,8 @@ class NeuroClean:
         mara_features = self.__mara(self.ica, self.components, self.fs)
         fitted = clustering.fit(mara_features)
         rejected = np.where(fitted.labels_ == -1)[0]
+        if self.verbose:
+            print(f"[ICA] Rejected")
+            print(len(rejected))
         self.components[:, rejected] = 0
         self.ica.inverse_transform(self.components, copy=False)

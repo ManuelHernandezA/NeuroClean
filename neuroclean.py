@@ -24,7 +24,33 @@ def steps_subset():
 
 class NeuroClean:
 
-    def __init__(self, lowpass=1., highpass=500., linefreq=60.,verbose=True, random_state=None, ica_max_iters=500, ica_tol=0.0001, sub_outputs=False, sub_outputs_path=None):
+    def __init__(self, 
+                    lowpass : float = 1., 
+                    highpass : float = 500., 
+                    linefreq : float = 60.,
+                    verbose : bool = True,
+                    random_state : int = None,
+                    ica_max_iters : int = 500,
+                    ica_tol : float = 0.0001,
+                    sub_outputs : bool = False,
+                    sub_outputs_path : str = None,
+                    chunk_size : int = None
+                    ) -> None:
+        """
+        NeuroClean class constructor.
+
+        :lowpass: Low-pass value in Hz for band-pass filter.
+        :highpass: High-pass value in Hz for band-pass filter.
+        :linefreq: Frequency for the line noise/power-line noise, passed onto ZapLine filter.
+        :verbose: Boolean flag to control verbosity of the pipeline.
+        :random_state: Integer value associated to the FastICA algorithm.
+        :ica_max_iters: Maximum iterations for FastICA algorithm.
+        :ica_tol: Tolerance of the FastICA algorithm.
+        :sub_outputs: Flag to enable outputting intermediate signals after each step while preprocessing.
+        :sub_outputs_path: String of path where the intermediate signals will be saved. Only used if sub_outputs is True.
+        :chunk_size: Size in Mb of data chunking for memory optimization. May affect performance if not enough RAM is available when preprocessing the data.
+        """
+        
         self.data = None
         self.components = None
         self.steps_performed = None
@@ -36,6 +62,8 @@ class NeuroClean:
         self.ica = None
         self.max_iter = ica_max_iters
         self.tol = ica_tol
+        self.chunk_size = chunk_size
+
         if sub_outputs and sub_outputs_path is None:
             raise Exception("sub_outputs_path requires a path to a directory save the outputs.")
         
@@ -50,8 +78,27 @@ class NeuroClean:
         self.s_path = sub_outputs_path
 
     
-    def preprocess(self, data, frequency, class_info=None, substeps=None, file_names=None):
+    def preprocess(self, 
+                   data : np.ndarray, 
+                   frequency : int | float, 
+                   class_info : np.ndarray = None, 
+                   substeps : list[str] = None, 
+                   file_names : str= None,
+                   copy : bool = False
+                   ) -> None | np.ndarray:
+        """
+        Preprocess given data with the NeuroClean pipeline. Requires associated sampling frequency of the data.
+
+        :data: Numpy array containing EEG/LFP signal, given in channels x time.
+        :frequency: Sampling frequency associated with the data.
+        :class_info: (TODO) Class information of the epochs for epoching step.
+        :substeps: List of string containg all/some the following steps: "Bandpass", "ZapFilter", "BadChannelRejection", "ClusterMARA".
+        :file_names: Naming convention of the file outputs of intermediate steps as <file_names>_<sub_step>.npy. Defaults to %d-%m-%Y_<sub_step>.npy if left as None.
+        :copy: Boolean flag to control if the data is replaced or a copy is returned.
+        """
+        
         self.fs = frequency
+        # Acquire and extract what substeps to be performed
         if substeps is None:
             substeps = steps_subset()
         else:
@@ -59,19 +106,34 @@ class NeuroClean:
                 if s not in steps_subset():
                     raise Exception(str(s) + " is not a step in the subsets. Please use steps_subset() to recover posible steps.")
 
+        # Naming convention for intermediate outputs, defaults to datetime based names.
         if file_names and not self.s_outs:
-            warn("[WARNING] file_names specified with NeuroClean with sub_outputs on False. If you wish to save a file after each step please initialize the NeuroClean object with (sub_outs=True,sub_path=<directory path>)")
+            warn("[WARNING] file_names specified with NeuroClean with sub_outputs on False. If you wish to save a file after each " \
+            "step please initialize the NeuroClean object with (sub_outs=True,sub_path=<directory path>)")
         name_file = None
         if file_names:
             name_file = file_names
         else:
             name_file = datetime.now().strftime("%d-%m-%Y")
+        
+        # Data is replaced on the object to avoid memory problems
+        if self.data is not None:
+            warn("[WARNING] Calling preprocess with previously processed data replaces former data.")
+        
+        # Copy data if necessary
+        if copy:
+            self.data = data.copy()
+        else:
+            self.data = data
+
+        # Chunking if necessary.
+        chunk_step = self.data.shape[1]
+        if self.chunk_size:
+            chunk_step = self.chunk_size//(self.data.shape[0]*self.data.itemsize)
+            
 
         self.steps_performed = substeps
         with tqdm(total=len(substeps), desc="NeuroClean processing") as pbar:
-            if self.data is not None:
-                warn("[WARNING] Calling preprocess with previously processed data replaces former data.")
-            self.data = data
             if "Bandpass" in substeps:
                 self.__bandpass()
                 if self.s_outs:
@@ -95,8 +157,20 @@ class NeuroClean:
                 if self.s_outs:
                     np.save(self.s_path + name_file + "_clustermara", self.data)
                 pbar.update(1)
+        
+        if copy:
+            return self.data
 
-    def save_data(self, path, dump=False):
+    def save_data(self,
+                  path : str,
+                  dump : bool= False
+                  ) -> None:
+        """
+        Function that saves the current data inside the object to path. If dump is True, then the data is deleted from the object.
+
+        :path: String of path where the data will be saved.
+        :dump: Boolean flag, if True, then data will be deleted from the object after saving.
+        """
         np.save(path, self.data)
         if dump:
             del self.data

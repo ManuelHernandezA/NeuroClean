@@ -89,8 +89,7 @@ class NeuroClean:
                    class_info : np.ndarray = None, 
                    substeps : list[str] = None, 
                    file_names : str= None,
-                   copy : bool = False,
-                   composed_ica : bool = True
+                   copy : bool = False
                    ) -> np.ndarray:
         """
         Preprocess given data with the NeuroClean pipeline. Requires associated sampling frequency of the data.
@@ -109,8 +108,6 @@ class NeuroClean:
             Naming convention of the file outputs of intermediate steps as <file_names>_<sub_step>.npy. Defaults to %d-%m-%Y_<sub_step>.npy if left as None.
         copy : bool
             Boolean flag to control if the data is replaced or a copy is returned.
-        composed_ica : bool
-            If True, ICA + ClusterMARA will apply to all chunks at once, else, it will be performed per chunk.
         
         Returns
         ----------
@@ -199,7 +196,7 @@ class NeuroClean:
                     np.save(self.s_path + base_name_file + "_full_badchannelrej", self.data)
             
 
-        if composed_ica and self.chunk_size and "ClusterMARA" in substeps:
+        if self.chunk_size and "ClusterMARA" in substeps:
             print("Performing ICA...")
             self.__ica()
             self.__clustermara()
@@ -207,24 +204,6 @@ class NeuroClean:
             self.data = self.components.T
             if self.s_outs:
                 np.save(self.s_path + base_name_file + "_full_clustermara", self.data)
-        elif not composed_ica and self.chunk_size and "ClusterMARA" in substeps:
-            self.__chunk_data = self.data
-            for ind in tqdm(range(0, self.data.shape[1]+self.data.shape[1]%chunk_step, chunk_step), desc="NeuroClean processing"):
-
-                self.data = self.__chunk_data[:,ind:ind+chunk_step]
-                print("Shape of the numpy chunk: ",
-                    self.data.shape)
-                print("Memory size of numpy chunk in Mega bytes:",
-                    self.data.size * self.data.itemsize // 1024)
-                name_file = base_name_file + "_chunk_" + str(ind)
-
-                self.__ica()
-                self.__clustermara()
-                del self.data
-                self.data = self.components.T
-                if self.s_outs:
-                    np.save(self.s_path + name_file + "_clustermara", self.data)
-                self.__chunk_data[:,ind:ind+chunk_step] = self.data
 
 
         return self.data

@@ -11,6 +11,8 @@ from scipy.stats import skew
 from math import floor
 from datetime import datetime
 import os
+from contextlib import redirect_stdout
+
 def steps_subset():
     substeps = [
             "Bandpass",
@@ -34,7 +36,8 @@ class NeuroClean:
                     ica_tol : float = 0.0001,
                     sub_outputs : bool = False,
                     sub_outputs_path : str = None,
-                    chunk_size : int = None
+                    chunk_size : int = None,
+                    block_size : int = 8192
                     ) -> None:
         """
         NeuroClean class constructor.
@@ -62,7 +65,9 @@ class NeuroClean:
         self.ica = None
         self.max_iter = ica_max_iters
         self.tol = ica_tol
-        self.chunk_size = chunk_size
+        self.chunk_size = chunk_size*1024*1024
+        self.__chunk_data = None
+        self.block_size = block_size
 
         if sub_outputs and sub_outputs_path is None:
             raise Exception("sub_outputs_path requires a path to a directory save the outputs.")
@@ -84,17 +89,34 @@ class NeuroClean:
                    class_info : np.ndarray = None, 
                    substeps : list[str] = None, 
                    file_names : str= None,
-                   copy : bool = False
-                   ) -> None | np.ndarray:
+                   copy : bool = False,
+                   composed_ica : bool = True
+                   ) -> np.ndarray:
         """
         Preprocess given data with the NeuroClean pipeline. Requires associated sampling frequency of the data.
 
-        :data: Numpy array containing EEG/LFP signal, given in channels x time.
-        :frequency: Sampling frequency associated with the data.
-        :class_info: (TODO) Class information of the epochs for epoching step.
-        :substeps: List of string containg all/some the following steps: "Bandpass", "ZapFilter", "BadChannelRejection", "ClusterMARA".
-        :file_names: Naming convention of the file outputs of intermediate steps as <file_names>_<sub_step>.npy. Defaults to %d-%m-%Y_<sub_step>.npy if left as None.
-        :copy: Boolean flag to control if the data is replaced or a copy is returned.
+        Parameters
+        ----------
+        data : np.ndarray, shape=(n_channels, n_samples)
+            Numpy array containing EEG/LFP signal, given in channels x time.
+        frequency : int | float
+            Sampling frequency associated with the data.
+        class_info : np.ndarray
+            (TODO) Class information of the epochs for epoching step.
+        substeps : list[str], from ("Bandpass", "ZapFilter", "BadChannelRejection", "ClusterMARA")
+            List of string containg all/some the following steps: "Bandpass", "ZapFilter", "BadChannelRejection", "ClusterMARA". Use steps_subset() to recover available steps.
+        file_names : str
+            Naming convention of the file outputs of intermediate steps as <file_names>_<sub_step>.npy. Defaults to %d-%m-%Y_<sub_step>.npy if left as None.
+        copy : bool
+            Boolean flag to control if the data is replaced or a copy is returned.
+        composed_ica : bool
+            If True, ICA + ClusterMARA will apply to all chunks at once, else, it will be performed per chunk.
+        
+        Returns
+        ----------
+
+        data : np.ndarray
+            If `copy` set to `True` returns a copy of the data stored, else returns a reference of the data that was replaced.
         """
         
         self.fs = frequency
@@ -130,36 +152,82 @@ class NeuroClean:
         chunk_step = self.data.shape[1]
         if self.chunk_size:
             chunk_step = self.chunk_size//(self.data.shape[0]*self.data.itemsize)
-            
+            self.__chunk_data = self.data
+            base_name_file = name_file
 
         self.steps_performed = substeps
-        with tqdm(total=len(substeps), desc="NeuroClean processing") as pbar:
+        for ind in tqdm(range(0, self.data.shape[1], chunk_step), desc="NeuroClean processing"):
+            if self.chunk_size:
+                self.data = self.__chunk_data[:,ind:ind+chunk_step]
+                if self.verbose:
+                    print("Shape of the numpy chunk: ",
+                        self.data.shape)
+                    print("Memory size of numpy chunk in Mega bytes:",
+                        self.data.size * self.data.itemsize // (1024*1024))
+                name_file = base_name_file + "_chunk_" + str(ind)
+
             if "Bandpass" in substeps:
                 self.__bandpass()
                 if self.s_outs:
                     np.save(self.s_path + name_file + "_bandpass", self.data)
-                pbar.update(1)
             if "ZapFilter" in substeps:
                 self.__zapfilter()
                 if self.s_outs:
                     np.save(self.s_path + name_file + "_zapfilter", self.data)
-                pbar.update(1)
-            if "BadChannelRejection" in substeps:
+
+            if "BadChannelRejection" in substeps and self.chunk_size is None:
                 self.__badchannelrej()
                 if self.s_outs:
                     np.save(self.s_path + name_file + "_badchannelrej", self.data)
-                pbar.update(1)
-            if "ClusterMARA" in substeps:
+            
+            if "ClusterMARA" in substeps and self.chunk_size is None:
                 self.__ica()
                 self.__clustermara()
                 del self.data
                 self.data = self.components.T
                 if self.s_outs:
                     np.save(self.s_path + name_file + "_clustermara", self.data)
-                pbar.update(1)
-        
-        if copy:
-            return self.data
+            
+            if self.chunk_size:
+                self.__chunk_data[:,ind:ind+chunk_step] = self.data
+
+        if self.chunk_size:
+            self.data = self.__chunk_data
+            if "BadChannelRejection" in substeps:
+                self.__badchannelrej()
+                if self.s_outs:
+                    np.save(self.s_path + base_name_file + "_full_badchannelrej", self.data)
+            
+
+        if composed_ica and self.chunk_size and "ClusterMARA" in substeps:
+            print("Performing ICA...")
+            self.__ica()
+            self.__clustermara()
+            del self.data
+            self.data = self.components.T
+            if self.s_outs:
+                np.save(self.s_path + base_name_file + "_full_clustermara", self.data)
+        elif not composed_ica and self.chunk_size and "ClusterMARA" in substeps:
+            self.__chunk_data = self.data
+            for ind in tqdm(range(0, self.data.shape[1]+self.data.shape[1]%chunk_step, chunk_step), desc="NeuroClean processing"):
+
+                self.data = self.__chunk_data[:,ind:ind+chunk_step]
+                print("Shape of the numpy chunk: ",
+                    self.data.shape)
+                print("Memory size of numpy chunk in Mega bytes:",
+                    self.data.size * self.data.itemsize // 1024)
+                name_file = base_name_file + "_chunk_" + str(ind)
+
+                self.__ica()
+                self.__clustermara()
+                del self.data
+                self.data = self.components.T
+                if self.s_outs:
+                    np.save(self.s_path + name_file + "_clustermara", self.data)
+                self.__chunk_data[:,ind:ind+chunk_step] = self.data
+
+
+        return self.data
 
     def save_data(self,
                   path : str,
@@ -179,7 +247,7 @@ class NeuroClean:
 
     def __bandpass(self):
         b,a = iirfilter(3, [self.lp/self.fs,self.hp/self.fs], btype='bandpass', ftype='butter')
-        for i, d in tqdm(enumerate(self.data), desc="Bandpassing"):
+        for i, d in enumerate(self.data):
             self.data[i] = filtfilt(b, a, d)
 
     def __zapfilter(self):
@@ -187,7 +255,12 @@ class NeuroClean:
         self.data = self.data.reshape((self.data.shape[0], self.data.shape[1], 1))
         self.data = self.data.astype(np.float64)
         
-        self.data, _ = dss_line(self.data, fline=self.linefreq,sfreq=self.fs,blocksize=8192)
+        __block_size = self.block_size
+        if self.data.shape[0] <= self.block_size:
+            __block_size = None
+
+        with open(os.devnull, "w") as f, redirect_stdout(f):
+            self.data, _ = dss_line(self.data, fline=self.linefreq,sfreq=self.fs,blocksize=__block_size)
 
         self.data = self.data.reshape((self.data.shape[0], self.data.shape[1]))
         self.data = np.transpose(self.data, (1, 0))

@@ -1,0 +1,5 @@
+/sub_steps/
+/__pycache__/
+/images/
+/images_fold/
+*.npy

@@ -45,7 +45,7 @@ def performance_params(cnf_matrix):
 
 stepdata = "full"
 
-data = np.load('../structured_data_' + stepdata + '.npy')
+data = np.load('lfp1_data_fastICA.npy')
 print(data.shape)
 features = [[] for _ in range(data.shape[1])]
 # Feature extraction

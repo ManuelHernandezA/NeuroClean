@@ -37,21 +37,38 @@ class NeuroClean:
                     sub_outputs : bool = False,
                     sub_outputs_path : str = None,
                     chunk_size : int = None,
-                    block_size : int = 8192
+                    block_size : int = 8192,
+                    spike_window : int = 5
                     ) -> None:
         """
         NeuroClean class constructor.
 
-        :lowpass: Low-pass value in Hz for band-pass filter.
-        :highpass: High-pass value in Hz for band-pass filter.
-        :linefreq: Frequency for the line noise/power-line noise, passed onto ZapLine filter.
-        :verbose: Boolean flag to control verbosity of the pipeline.
-        :random_state: Integer value associated to the FastICA algorithm.
-        :ica_max_iters: Maximum iterations for FastICA algorithm.
-        :ica_tol: Tolerance of the FastICA algorithm.
-        :sub_outputs: Flag to enable outputting intermediate signals after each step while preprocessing.
-        :sub_outputs_path: String of path where the intermediate signals will be saved. Only used if sub_outputs is True.
-        :chunk_size: Size in Mb of data chunking for memory optimization. May affect performance if not enough RAM is available when preprocessing the data.
+        Parameters
+        ----------
+        lowpass : float
+            Low-pass value in Hz for band-pass filter.
+        highpass : float
+            High-pass value in Hz for band-pass filter.
+        linefreq : float
+            Frequency for the line noise/power-line noise, passed onto ZapLine filter.
+        verbose : bool
+            Boolean flag to control verbosity of the pipeline.
+        random_state : int
+            Integer value associated to the FastICA algorithm.
+        ica_max_iters : int
+            Maximum iterations for FastICA algorithm.
+        ica_tol : float
+            Tolerance of the FastICA algorithm.
+        sub_outputs : bool
+            Flag to enable outputting intermediate signals after each step while preprocessing.
+        sub_outputs_path : str
+            String of path where the intermediate signals will be saved. Only used if sub_outputs is True.
+        chunk_size : int
+            Size in Mb of data chunking for memory optimization. May affect performance if not enough RAM is available when preprocessing the data.
+        block_size : int
+            Size of block for ZapLine filter
+        spike_window : int
+            Window size of spike removal in ms
         """
         
         self.data = None
@@ -68,6 +85,7 @@ class NeuroClean:
         self.chunk_size = chunk_size*1024*1024
         self.__chunk_data = None
         self.block_size = block_size
+        self.spike_window = spike_window
 
         if sub_outputs and sub_outputs_path is None:
             raise Exception("sub_outputs_path requires a path to a directory save the outputs.")
@@ -89,7 +107,8 @@ class NeuroClean:
                    class_info : np.ndarray = None, 
                    substeps : list[str] = None, 
                    file_names : str= None,
-                   copy : bool = False
+                   copy : bool = False,
+                   spike_info : np.ndarray = None
                    ) -> np.ndarray:
         """
         Preprocess given data with the NeuroClean pipeline. Requires associated sampling frequency of the data.
@@ -108,7 +127,8 @@ class NeuroClean:
             Naming convention of the file outputs of intermediate steps as <file_names>_<sub_step>.npy. Defaults to %d-%m-%Y_<sub_step>.npy if left as None.
         copy : bool
             Boolean flag to control if the data is replaced or a copy is returned.
-        
+        spike_info : np.ndarray, shape=(spikes, spikes_pair)
+            Information for spike removal, consists of pairs of time and channel where index 0 of axis 1 is time in s and index 1 of axis 1 is index of channel.
         Returns
         ----------
 
@@ -144,6 +164,22 @@ class NeuroClean:
             self.data = data.copy()
         else:
             self.data = data
+
+        if not (spike_info is None):
+            counter = 0
+            period = 1 / self.fs
+            fwd_window = int((self.spike_window/1000) / period)
+            base_x = np.arange(0, self.data.shape[1])
+            for spike_t, spike_channel in spike_info:
+                index_spike = int(np.round(spike_t / period))
+                channel_dat = self.data[spike_channel]
+
+                interp_x = np.concatenate([base_x[index_spike-fwd_window:index_spike], base_x[index_spike+fwd_window : index_spike+fwd_window+fwd_window]])
+                interp_y = np.concatenate([channel_dat[index_spike-fwd_window:index_spike], channel_dat[index_spike+fwd_window : index_spike+fwd_window+fwd_window]])
+                #print("x",interp_x.shape, ", y",interp_y.shape)
+                if not(interp_x.shape[0] == 0 or interp_y.shape[0] == 0):
+
+                    self.data[spike_channel, index_spike:index_spike+fwd_window] = np.interp(base_x[index_spike:index_spike+fwd_window], interp_x, interp_y)
 
         # Chunking if necessary.
         chunk_step = self.data.shape[1]
@@ -215,8 +251,12 @@ class NeuroClean:
         """
         Function that saves the current data inside the object to path. If dump is True, then the data is deleted from the object.
 
-        :path: String of path where the data will be saved.
-        :dump: Boolean flag, if True, then data will be deleted from the object after saving.
+        Parameters
+        ----------
+        path : str
+            String of path where the data will be saved.
+        dump : bool
+            Boolean flag, if True, then data will be deleted from the object after saving.
         """
         np.save(path, self.data)
         if dump:

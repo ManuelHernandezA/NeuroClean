@@ -1,4 +1,5 @@
 from warnings import warn
+from matplotlib.ticker import MultipleLocator
 from scipy.signal import iirfilter, filtfilt, welch
 from tqdm import tqdm
 import numpy as np
@@ -12,6 +13,7 @@ from math import floor
 from datetime import datetime
 import os
 from contextlib import redirect_stdout
+import matplotlib.pyplot as plt
 
 def steps_subset():
     substeps = [
@@ -104,11 +106,14 @@ class NeuroClean:
     def preprocess(self, 
                    data : np.ndarray, 
                    frequency : int | float, 
-                   class_info : np.ndarray = None, 
+                   trial_info : np.ndarray = None, 
                    substeps : list[str] = None, 
                    file_names : str= None,
                    copy : bool = False,
-                   spike_info : np.ndarray = None
+                   spike_info : np.ndarray = None,
+                   keep_spikes : bool = False,
+                   remove_intertrials : bool = False,
+                   manual_channel_rejection : bool = False
                    ) -> np.ndarray:
         """
         Preprocess given data with the NeuroClean pipeline. Requires associated sampling frequency of the data.
@@ -119,8 +124,8 @@ class NeuroClean:
             Numpy array containing EEG/LFP signal, given in channels x time.
         frequency : int | float
             Sampling frequency associated with the data.
-        class_info : np.ndarray
-            (TODO) Class information of the epochs for epoching step.
+        trial_info : np.ndarray
+            Trial information of the epochs for epoching step.
         substeps : list[str], from ("Bandpass", "ZapFilter", "BadChannelRejection", "ClusterMARA")
             List of string containg all/some the following steps: "Bandpass", "ZapFilter", "BadChannelRejection", "ClusterMARA". Use steps_subset() to recover available steps.
         file_names : str
@@ -129,13 +134,22 @@ class NeuroClean:
             Boolean flag to control if the data is replaced or a copy is returned.
         spike_info : np.ndarray, shape=(spikes, spikes_pair)
             Information for spike removal, consists of pairs of time and channel where index 0 of axis 1 is time in s and index 1 of axis 1 is index of channel.
+        keep_spikes : bool
+            Flag to control if spiky channels should be kept in the data after cleaning.
+        remove_intertrials : bool
+            Flag to control if intertrial intervals should be removed from the data after cleaning. Requires trial_info to be provided.
         Returns
         ----------
 
         data : np.ndarray
             If `copy` set to `True` returns a copy of the data stored, else returns a reference of the data that was replaced.
         """
-        
+        if keep_spikes and spike_info is None:
+            raise Exception("keep_spikes flag is set to True but no spike_info provided. Please provide spike_info or set keep_spikes to False.")
+        if remove_intertrials and trial_info is None:
+            raise Exception("remove_intertrials flag is set to True but no trial_info provided. Please provide trial_info or set remove_intertrials to False.")
+
+        self.manual_rejection = manual_channel_rejection
         self.fs = frequency
         # Acquire and extract what substeps to be performed
         if substeps is None:
@@ -165,21 +179,32 @@ class NeuroClean:
         else:
             self.data = data
 
+        # Spike removal if necessary
         if not (spike_info is None):
-            counter = 0
             period = 1 / self.fs
-            fwd_window = int((self.spike_window/1000) / period)
+            fwd_window = int((self.spike_window/1000) / period)//2
             base_x = np.arange(0, self.data.shape[1])
             for spike_t, spike_channel in spike_info:
+                spike_channel = int(spike_channel)
                 index_spike = int(np.round(spike_t / period))
                 channel_dat = self.data[spike_channel]
 
-                interp_x = np.concatenate([base_x[index_spike-fwd_window:index_spike], base_x[index_spike+fwd_window : index_spike+fwd_window+fwd_window]])
-                interp_y = np.concatenate([channel_dat[index_spike-fwd_window:index_spike], channel_dat[index_spike+fwd_window : index_spike+fwd_window+fwd_window]])
+                interp_x = np.concatenate([base_x[index_spike-4*fwd_window:index_spike-fwd_window], base_x[index_spike+fwd_window : index_spike+4*fwd_window]])
+                interp_y = np.concatenate([channel_dat[index_spike-4*fwd_window:index_spike-fwd_window], channel_dat[index_spike+fwd_window : index_spike+4*fwd_window]])
                 #print("x",interp_x.shape, ", y",interp_y.shape)
                 if not(interp_x.shape[0] == 0 or interp_y.shape[0] == 0):
 
-                    self.data[spike_channel, index_spike:index_spike+fwd_window] = np.interp(base_x[index_spike:index_spike+fwd_window], interp_x, interp_y)
+                    self.data[spike_channel, index_spike-fwd_window:index_spike+fwd_window] = np.interp(base_x[index_spike-fwd_window:index_spike+fwd_window], interp_x, interp_y)
+        
+        # Remove intertrial intervals if necessary
+        if remove_intertrials and trial_info is not None:
+            intertrial_mask = np.ones(self.data.shape[1], dtype=bool)
+            for trial in trial_info:
+                start, end = trial
+                intertrial_mask[start:end] = False
+            self.dataOriginalIndices = np.arange(self.data.shape[1])[intertrial_mask]
+            self.data = self.data[:, intertrial_mask]
+        
 
         # Chunking if necessary.
         chunk_step = self.data.shape[1]
@@ -195,7 +220,7 @@ class NeuroClean:
                 if self.verbose:
                     print("Shape of the numpy chunk: ",
                         self.data.shape)
-                    print("Memory size of numpy chunk in Mega bytes:",
+                    print("Memory size of numpy chunk in Mega bytes: ",
                         self.data.size * self.data.itemsize // (1024*1024))
                 name_file = base_name_file + "_chunk_" + str(ind)
 
@@ -209,7 +234,7 @@ class NeuroClean:
                     np.save(self.s_path + name_file + "_zapfilter", self.data)
 
             if "BadChannelRejection" in substeps and self.chunk_size is None:
-                self.__badchannelrej()
+                self.__badchannelrej(keep_spikes=keep_spikes, spike_info=spike_info)
                 if self.s_outs:
                     np.save(self.s_path + name_file + "_badchannelrej", self.data)
             
@@ -227,7 +252,7 @@ class NeuroClean:
         if self.chunk_size:
             self.data = self.__chunk_data
             if "BadChannelRejection" in substeps:
-                self.__badchannelrej()
+                self.__badchannelrej(keep_spikes=keep_spikes, spike_info=spike_info)
                 if self.s_outs:
                     np.save(self.s_path + base_name_file + "_full_badchannelrej", self.data)
             
@@ -311,15 +336,67 @@ class NeuroClean:
             remaining_channels = np.setdiff1d(remaining_channels, bad_channels_k)
             k+=1
         bad_channels = np.setdiff1d(all_channels, remaining_channels)
-        #print("\trejecting channels:", bad_channels)
+        print("\trejecting channels:", bad_channels)
         return remaining_channels, bad_channels
 
-    def __badchannelrej(self):
-        remaining_channels, bad_channels = self.__std_bad_channels()
-        if self.verbose:
+    def __badchannelrej(self, keep_spikes : bool = False, spike_info : np.ndarray = None):
+
+        def process_backmap(mapping, bad_channels):
+            offset = 0
+            for i in mapping:
+                if i in bad_channels:
+                    offset += 1
+                else:
+                    mapping[i] = i - offset
+
+        self.back_mapping = {i : None for i in range(self.data.shape[0])}
+        if self.manual_rejection:
+            if keep_spikes and spike_info is not None:
+                spiky_channels = np.unique(spike_info[:,1])
+            print(self.data.shape)
+            channel_stds = np.std(self.data, axis=1)
+            plt.hist(channel_stds, bins=self.data.shape[0], edgecolor='black')
+            plt.xlabel('Standard Deviation')
+            plt.ylabel('Frequency')
+            plt.title('Distribution of Channel STDs')
+            plt.axvline(np.mean(channel_stds), color='red', linestyle='--', label='Mean')
+            ax = plt.gca()  # Get current axis
+            ax.xaxis.set_minor_locator(MultipleLocator(1))  # Minor ticks every 1
+            ax.xaxis.set_major_locator(MultipleLocator(5))  # Major ticks every 5
+
+            # Enable minor ticks
+            ax.tick_params(which='minor', length=4, color='gray')  # Style minor ticks
+
+            plt.show()
+            print("Manual channel rejection enabled. Please input the cutoff points for\n" \
+            "rejecting channels based on the distribution of channel standard deviations.\n" \
+            "Channels with standard deviation below the lower cutoff or above the upper\n" \
+            "cutoff will be rejected.")
+            
+
+            lower_cutoff = input("Lower cutoff for rejection: ")
+            upper_cutoff = input("Upper cutoff for rejection: ")
+
+            bad_channels = [i for i, std in enumerate(channel_stds) if std < float(lower_cutoff) or std > float(upper_cutoff)]
+            
+            if keep_spikes and spike_info is not None:
+                bad_channels = np.setdiff1d(bad_channels, spiky_channels)
+            all_channels = np.arange(self.data.shape[0])
             print(f"[BadChannelRejection] Rejected {len(bad_channels)} channels")
-        self.data = self.data[remaining_channels]
-    
+            remaining_channels = np.setdiff1d(all_channels, bad_channels)
+            process_backmap(self.back_mapping, bad_channels)
+            self.data = self.data[remaining_channels]
+        else:
+            remaining_channels, bad_channels = self.__std_bad_channels()
+            if keep_spikes and spike_info is not None:
+                spiky_channels = np.unique(spike_info[:,1])
+                bad_channels = np.setdiff1d(bad_channels, spiky_channels)
+
+            process_backmap(self.back_mapping, bad_channels)
+            if self.verbose:
+                print(f"[BadChannelRejection] Rejected {len(bad_channels)} channels")
+            self.data = self.data[remaining_channels]
+        
     def __ica(self):
         self.data = np.transpose(self.data)
         n_channels = self.data.shape[1]

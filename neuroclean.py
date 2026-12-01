@@ -84,7 +84,10 @@ class NeuroClean:
         self.ica = None
         self.max_iter = ica_max_iters
         self.tol = ica_tol
-        self.chunk_size = chunk_size*1024*1024
+        if chunk_size is not None and chunk_size <= 0:
+            self.chunk_size = chunk_size*1024*1024
+        else:
+            self.chunk_size = None
         self.__chunk_data = None
         self.block_size = block_size
         self.spike_window = spike_window
@@ -113,7 +116,8 @@ class NeuroClean:
                    spike_info : np.ndarray = None,
                    keep_spikes : bool = False,
                    remove_intertrials : bool = False,
-                   manual_channel_rejection : bool = False
+                   manual_channel_rejection : bool = False,
+                   save_components : bool = False
                    ) -> np.ndarray:
         """
         Preprocess given data with the NeuroClean pipeline. Requires associated sampling frequency of the data.
@@ -138,6 +142,8 @@ class NeuroClean:
             Flag to control if spiky channels should be kept in the data after cleaning.
         remove_intertrials : bool
             Flag to control if intertrial intervals should be removed from the data after cleaning. Requires trial_info to be provided.
+        save_components : bool
+            Flag to control if the ICA components should be saved after the cleaning process.
         Returns
         ----------
 
@@ -239,7 +245,7 @@ class NeuroClean:
                     np.save(self.s_path + name_file + "_badchannelrej", self.data)
             
             if "ClusterMARA" in substeps and self.chunk_size is None:
-                self.__ica()
+                self.__ica(save_components=save_components)
                 self.__clustermara()
                 del self.data
                 self.data = self.components.T
@@ -303,8 +309,11 @@ class NeuroClean:
         if self.data.shape[0] <= self.block_size:
             __block_size = None
 
-        with open(os.devnull, "w") as f, redirect_stdout(f):
+        if self.verbose:
             self.data, _ = dss_line(self.data, fline=self.linefreq,sfreq=self.fs,blocksize=__block_size)
+        else:
+            with open(os.devnull, "w") as f, redirect_stdout(f):
+                self.data, _ = dss_line(self.data, fline=self.linefreq,sfreq=self.fs,blocksize=__block_size)
 
         self.data = self.data.reshape((self.data.shape[0], self.data.shape[1]))
         self.data = np.transpose(self.data, (1, 0))
@@ -397,7 +406,7 @@ class NeuroClean:
                 print(f"[BadChannelRejection] Rejected {len(bad_channels)} channels")
             self.data = self.data[remaining_channels]
         
-    def __ica(self):
+    def __ica(self, save_components : bool = False):
         self.data = np.transpose(self.data)
         n_channels = self.data.shape[1]
 
@@ -406,6 +415,8 @@ class NeuroClean:
 
         # Fit the ICA model to your data
         self.components = self.ica.fit_transform(self.data)
+        if save_components:
+            np.save(self.s_path + "_ica_components", self.components)
 
     def __mara(self, ica, eeg_d, freq):
         #print("MARA...")

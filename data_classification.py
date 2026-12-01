@@ -45,7 +45,7 @@ def performance_params(cnf_matrix):
 
 stepdata = "full"
 
-data = np.load('lfp1_data_fastICA.npy')
+data = np.load(r"E:\Dancause_yellow_hd\export\standard\structured\data_20180531Y.npy")
 print(data.shape)
 features = [[] for _ in range(data.shape[1])]
 # Feature extraction
@@ -70,7 +70,7 @@ class RFE_pipeline(Pipeline):
         return self
 
 # create a logistic regression classifier
-c_MLR = RFE_pipeline([('std_scal',StandardScaler()),('clf',LogisticRegression(C=n_classes,penalty='l2', multi_class='multinomial', solver='lbfgs', max_iter=5000))])
+c_MLR = RFE_pipeline([('std_scal',StandardScaler()),('clf',LogisticRegression(C=n_classes, l1_ratio=0.0, solver='lbfgs', max_iter=5000))])
 
 # create a KNN classifier with k=1
 c_KNN = KNeighborsClassifier(n_neighbors=1, algorithm='brute', metric='correlation')
@@ -85,7 +85,7 @@ for x in range(features.shape[2]):
     max_indexes.append(ag_max)
     coefs[ag_max] = float("-inf")
 # %%
-n_rep = 1000
+n_rep = 50
 perf = np.zeros([features.shape[2], n_rep, 2])
 perf_shuf = np.zeros([features.shape[2], n_rep, 2])
 conf_matrix = np.zeros([features.shape[2], n_rep, 2, 3, 3])
@@ -197,3 +197,4 @@ print(np.array(acc_knn).mean())
 
 np.save("accuracies_mlr_" + stepdata, np.array(acc_mlr))
 np.save("accuracies_knn_" + stepdata, np.array(acc_knn))
+# %%

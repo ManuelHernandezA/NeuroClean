@@ -84,7 +84,7 @@ class NeuroClean:
         self.ica = None
         self.max_iter = ica_max_iters
         self.tol = ica_tol
-        if chunk_size is not None and chunk_size <= 0:
+        if chunk_size is not None and chunk_size >= 0:
             self.chunk_size = chunk_size*1024*1024
         else:
             self.chunk_size = None
@@ -218,7 +218,7 @@ class NeuroClean:
             chunk_step = self.chunk_size//(self.data.shape[0]*self.data.itemsize)
             self.__chunk_data = self.data
             base_name_file = name_file
-
+            
         self.steps_performed = substeps
         for ind in tqdm(range(0, self.data.shape[1], chunk_step), desc="NeuroClean processing"):
             if self.chunk_size:

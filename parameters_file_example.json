@@ -1,0 +1,22 @@
+{
+    "object": {
+        "lowpass": 1.00,
+        "highpass": 500.00,
+        "linefreq": 60.00,
+        "random_state": 42,
+        "ica_max_iters": 500,
+        "ica_tol": 0.0001,
+        "sub_outputs": true,
+        "sub_outputs_path": "./sub_outputs/",
+        "chunk_size": 10,
+        "block_size": 8192,
+        "spike_window": 5.0,
+        "verbose": true
+    },
+    "preprocess" : {
+        "keep_spikes" : false,
+        "remove_intertrials" : false,
+        "manual_channel_rejection" : false,
+        "save_components" : false
+    }
+}

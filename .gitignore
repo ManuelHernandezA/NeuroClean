@@ -1,5 +1,7 @@
 /sub_steps/
+/sub_outputs/
 /results_kinarm/
+/test_examples/
 /__pycache__/
 /images/
 /images_fold/

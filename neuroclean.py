@@ -10,7 +10,6 @@ from numpy.matlib import repmat
 from scipy.optimize import curve_fit
 from scipy.stats import skew
 from math import floor
-from datetime import datetime
 import os
 from contextlib import redirect_stdout
 import matplotlib.pyplot as plt
@@ -97,7 +96,8 @@ class NeuroClean:
         
         if sub_outputs:
             if not os.path.isdir(sub_outputs_path):
-               raise Exception("sub_outputs_path needs to be a directory.")
+               os.makedirs(sub_outputs_path, exist_ok=True)
+               warn("[WARNING] sub_outputs_path does not exist. Creating directory: " + sub_outputs_path)
             if sub_outputs_path[-1] not in ["/", "\\"]:
                 sub_outputs_path += "/"
 
@@ -234,6 +234,7 @@ class NeuroClean:
                 self.__bandpass()
                 if self.s_outs:
                     np.save(self.s_path + name_file + "_bandpass", self.data)
+            
             if "ZapFilter" in substeps:
                 self.__zapfilter()
                 if self.s_outs:
@@ -540,3 +541,59 @@ class NeuroClean:
             print(len(rejected))
         self.components[:, rejected] = 0
         self.ica.inverse_transform(self.components, copy=False)
+
+if __name__ == "__main__":
+    import sys
+    from datetime import datetime, time
+    if len(sys.argv) < 4:
+        print("Usage: python neuroclean.py <data_file_path> <sampling_frequency> <output_path> [<params_file_path>] [<substeps>]")
+        sys.exit(1)
+    """
+    HELP:
+
+    Arguments:
+    1. Path to the data file (numpy array or mat file)
+    2. Sampling frequency of the data
+    3. Path to save the cleaned data
+    4. Parameters file (optional, JSON format) containing the following keys:
+        - lowpass: Low-pass value in Hz for band-pass filter.
+        - highpass: High-pass value in Hz for band-pass filter.
+        - linefreq: Frequency for the line noise/power-line noise, passed onto ZapLine filter.
+        - random_state: Integer value associated to the FastICA algorithm.
+        - ica_max_iters: Maximum iterations for FastICA algorithm.
+        - ica_tol: Tolerance of the FastICA algorithm.
+        - sub_outputs: Flag to enable outputting intermediate signals after each step while preprocessing.
+        - sub_outputs_path: String of path where the intermediate signals will be saved. Only used if sub_outputs is True.
+        - chunk_size: Size in Mb of data chunking for memory optimization. May affect performance if not enough RAM is available when preprocessing the data.
+        - block_size: Size of block for ZapLine filter
+        - spike_window: Window size of spike removal in ms
+        - verbose: Boolean flag to control verbosity of the pipeline.
+    5. Substeps to perform (optional, list of strings) from ("Bandpass", "ZapFilter", "BadChannelRejection", "ClusterMARA")
+    """
+    lfp_path = sys.argv[1]
+    fs = float(sys.argv[2])
+    with open(lfp_path, 'rb') as f:
+        if lfp_path.endswith('.npy'):
+            data = np.load(f)
+        elif lfp_path.endswith('.mat'):
+            import mat73
+            mat_data =  mat73.loadmat(f)
+            data = mat_data['data']  # Adjust this based on the actual variable name in the .mat file
+    lfp_path_out = sys.argv[3]
+    params_path = sys.argv[4] if len(sys.argv) > 4 else None
+    substeps = sys.argv[5:] if len(sys.argv) > 5 else None
+
+    with open(params_path, 'r') as f:
+        import json
+        params = json.load(f)
+
+    ncp = NeuroClean(**params["object"])
+
+    # obtain name of the file without extension
+    file_name = os.path.splitext(os.path.basename(lfp_path))[0]
+    ncp.preprocess(data, frequency=fs, substeps=substeps, file_names = file_name)
+
+    ncp.save_data(
+        lfp_path_out + "/" + file_name + "_clean_" + time.strftime(datetime.now(), "%Y-%m-%d_%H-%M-%S"),  # path and name for the output
+        dump=True       # option to clear the NeuroClean object of any data after saving
+    )
